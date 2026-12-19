@@ -1,50 +1,22 @@
 'use strict';
 
 const { EmbedBuilder } = require('discord.js');
+const { helixFetch } = require('./auth');
 
-/**
- * Obtient un App Access Token Twitch (réutilisé depuis subscriptions, mais indépendant ici).
- * @returns {Promise<string>}
- */
-async function getAppAccessToken() {
-    const clientId = process.env.TWITCH_CLIENT_ID;
-    const clientSecret = process.env.TWITCH_CLIENT_SECRET;
+// Juste après stream.online, Helix renvoie souvent encore une liste vide (propagation) :
+// on réessaie quelques fois avant d'envoyer la notification sans titre ni jeu.
+const STREAM_INFO_ATTEMPTS = 4;
+const STREAM_INFO_RETRY_DELAY_MS = 5000;
 
-    if (!clientId || !clientSecret) {
-        throw new Error('TWITCH_CLIENT_ID ou TWITCH_CLIENT_SECRET non définis.');
-    }
-
-    const url = new URL('https://id.twitch.tv/oauth2/token');
-    url.searchParams.set('client_id', clientId);
-    url.searchParams.set('client_secret', clientSecret);
-    url.searchParams.set('grant_type', 'client_credentials');
-
-    const res = await fetch(url.toString(), { method: 'POST' });
-
-    if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`Échec de l'obtention du token Twitch (${res.status}): ${text}`);
-    }
-
-    const data = await res.json();
-    return data.access_token;
-}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
  * Récupère les informations d'un stream Twitch en cours.
- * @param {string} token - App Access Token
  * @param {string} userId - ID de l'utilisateur Twitch
  * @returns {Promise<Object|null>}
  */
-async function fetchStreamInfo(token, userId) {
-    const clientId = process.env.TWITCH_CLIENT_ID;
-
-    const res = await fetch(`https://api.twitch.tv/helix/streams?user_id=${encodeURIComponent(userId)}`, {
-        headers: {
-            'Client-ID': clientId,
-            'Authorization': `Bearer ${token}`,
-        },
-    });
+async function fetchStreamInfo(userId) {
+    const res = await helixFetch(`/streams?user_id=${encodeURIComponent(userId)}`);
 
     if (!res.ok) {
         const text = await res.text();
@@ -57,19 +29,11 @@ async function fetchStreamInfo(token, userId) {
 
 /**
  * Récupère les informations d'un utilisateur Twitch.
- * @param {string} token - App Access Token
  * @param {string} userId - ID de l'utilisateur Twitch
  * @returns {Promise<Object|null>}
  */
-async function fetchUserInfo(token, userId) {
-    const clientId = process.env.TWITCH_CLIENT_ID;
-
-    const res = await fetch(`https://api.twitch.tv/helix/users?id=${encodeURIComponent(userId)}`, {
-        headers: {
-            'Client-ID': clientId,
-            'Authorization': `Bearer ${token}`,
-        },
-    });
+async function fetchUserInfo(userId) {
+    const res = await helixFetch(`/users?id=${encodeURIComponent(userId)}`);
 
     if (!res.ok) {
         const text = await res.text();
@@ -78,6 +42,20 @@ async function fetchUserInfo(token, userId) {
 
     const data = await res.json();
     return data.data?.[0] || null;
+}
+
+/**
+ * Récupère les infos du stream en réessayant tant que Helix ne le voit pas encore en live.
+ * @param {string} userId
+ * @returns {Promise<Object|null>}
+ */
+async function fetchStreamInfoWithRetry(userId) {
+    for (let attempt = 1; attempt <= STREAM_INFO_ATTEMPTS; attempt++) {
+        const info = await fetchStreamInfo(userId);
+        if (info) return info;
+        if (attempt < STREAM_INFO_ATTEMPTS) await sleep(STREAM_INFO_RETRY_DELAY_MS);
+    }
+    return null;
 }
 
 /**
@@ -107,22 +85,14 @@ async function sendLiveNotification(client, event) {
     const userName = event.broadcaster_user_name || event.broadcaster_user_login || 'Streamer inconnu';
     const userLogin = event.broadcaster_user_login || '';
 
-    let token;
-    try {
-        token = await getAppAccessToken();
-    } catch (err) {
-        console.error('[Twitch] Impossible d\'obtenir un token pour la notification:', err);
-        return;
-    }
-
     // Récupération des infos stream et utilisateur en parallèle
     let streamInfo = null;
     let userInfo = null;
 
     try {
         [streamInfo, userInfo] = await Promise.all([
-            fetchStreamInfo(token, userId),
-            fetchUserInfo(token, userId),
+            fetchStreamInfoWithRetry(userId),
+            fetchUserInfo(userId),
         ]);
     } catch (err) {
         console.error('[Twitch] Erreur lors de la récupération des infos Twitch:', err);

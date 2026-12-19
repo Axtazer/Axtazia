@@ -1,4 +1,6 @@
 const { SlashCommandBuilder, ChatInputCommandInteraction, EmbedBuilder, MessageFlags } = require('discord.js');
+const { fetchWithTimeout } = require('../../src/utils/http');
+const { replyEphemeralError } = require('../../src/utils/interactions');
 const APODkey = process.env.NASA_APOD_KEY;
 const ownerId = process.env.OWNER_ID;
 
@@ -21,13 +23,16 @@ module.exports = {
             return interaction.reply({ content: '❌ Format de date invalide. Utilisez le format `AAAA-MM-JJ` (ex: `2024-01-15`).', flags: MessageFlags.Ephemeral });
         }
 
+        // L'API APOD est souvent lente (> 3 s) : on diffère la réponse
+        await interaction.deferReply();
+
         try {
             const owner = await client.users.fetch(ownerId);
             const bot = client.user;
 
             // thumbs=true : fournit thumbnail_url quand l'APOD du jour est une vidéo
             const params = new URLSearchParams({ api_key: APODkey, date: dateInput, thumbs: 'true' });
-            const response = await fetch(`https://api.nasa.gov/planetary/apod?${params}`);
+            const response = await fetchWithTimeout(`https://api.nasa.gov/planetary/apod?${params}`);
             if (!response.ok) {
                 throw new Error(`HTTP error! status: ${response.status}`);
             }
@@ -65,10 +70,10 @@ module.exports = {
                 nasaEmbed.addFields({ name: 'Vidéo', value: nasaData.url, inline: false });
             }
 
-            await interaction.reply({ embeds: [nasaEmbed] });
+            await interaction.editReply({ embeds: [nasaEmbed] });
         } catch (error) {
             console.error(error);
-            await interaction.reply({ content: 'Il y a eu une erreur en récupérant l\'image de la NASA. Veuillez réessayer plus tard.', flags: MessageFlags.Ephemeral });
+            await replyEphemeralError(interaction, 'Il y a eu une erreur en récupérant l\'image de la NASA. Veuillez réessayer plus tard.');
         }
     },
 };

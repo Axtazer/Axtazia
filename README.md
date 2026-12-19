@@ -14,7 +14,7 @@ Bot Discord pour le serveur d'Axtazer — et projet d'apprentissage personnel.
 | `/ping` | Latence WebSocket du bot |
 | `/list` | Liste toutes les commandes disponibles |
 | `/wake` | Réveille le PC via Wake-on-LAN *(owner only)* |
-| `/stream <recherche>` | Génère un lien de streaming Jellyfin compatible VRChat (AVPro) *(owner only)* |
+| `/stream <recherche>` | Génère un lien de streaming Jellyfin compatible VRChat (AVPro) *(propriétaire du bot ou du serveur)* |
 
 ### Interactions
 | Commande | Description |
@@ -71,6 +71,7 @@ JELLYFIN_STREAM_TOKEN= # Token d'un utilisateur Jellyfin dédié (droits restrei
 
 # Widget de profil (uptime serveur)
 PROMETHEUS_URL=       # API Prometheus/VictoriaMetrics (défaut : vmsingle interne du cluster)
+PROMETHEUS_UPTIME_QUERY= # Optionnel : requête PromQL si plusieurs nœuds (ex: node_boot_time_seconds{instance="harkesh:9100"})
 
 # Twitch EventSub
 TWITCH_CLIENT_ID=         # App Client ID (https://dev.twitch.tv/console)
@@ -93,6 +94,10 @@ npm start
 
 # Développement (hot-reload)
 npx nodemon index.js
+
+# Vérifications (aussi lancées par la CI sur chaque PR)
+npm run lint
+npm test
 ```
 
 ## Déploiement Docker
@@ -107,6 +112,8 @@ L'image est aussi publiée automatiquement sur le GitHub Container Registry à c
 ```bash
 docker pull ghcr.io/axtazer/axtazia:latest
 ```
+
+En production, le bot tourne sur le cluster Kubernetes du homelab (manifestes dans le dépôt `harkesh-k8s`, dossier `bots/`). Le conteneur s'arrête proprement sur SIGTERM, et la sonde `/healthz` est toujours servie sur le port 3000.
 
 ## Notifications Twitch
 
@@ -126,10 +133,14 @@ ngrok http 3000
 ├── commands/
 │   ├── games/          # Jeux (morpion)
 │   ├── interactions/   # Commandes fun (hug, kiss, nasa)
-│   └── utility/        # Utilitaires (ping, bot, list, wake)
+│   └── utility/        # Utilitaires (ping, bot, list, wake, stream)
 ├── events/             # Gestionnaires d'événements Discord
 ├── src/
-│   └── twitch/         # Webhook EventSub Twitch
+│   ├── discord/        # Widget de profil (uptime du serveur)
+│   ├── jellyfin/       # Client API Jellyfin (/stream)
+│   ├── twitch/         # Webhook EventSub Twitch
+│   └── utils/          # fetch avec timeout, réponses d'erreur
+├── test/               # Tests (node:test)
 ├── index.js            # Point d'entrée
 └── deploy-commands.js  # Enregistrement des commandes slash
 ```

@@ -1,4 +1,5 @@
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { fetchWithTimeout } = require('../../src/utils/http');
 const ownerId = process.env.OWNER_ID;
 const API_URL = process.env.WOL_API_URL;
 const API_TOKEN = process.env.WOL_API_TOKEN;
@@ -18,7 +19,15 @@ module.exports = {
     .setDescription('Réveille le PC via Wake-on-LAN'),
   
   async execute(interaction) {
-    // Vérifications préliminaires
+    // Vérifications préliminaires : l'autorisation d'abord, pour ne rien révéler
+    // de la configuration à quelqu'un qui n'a pas le droit d'utiliser la commande
+    if (interaction.user.id !== ownerId) {
+      return interaction.reply({
+        content: ERRORS.UNAUTHORIZED,
+        flags: MessageFlags.Ephemeral
+      });
+    }
+
     if (!API_URL || !API_TOKEN) {
       return interaction.reply({
         content: ERRORS.CONFIG,
@@ -26,17 +35,10 @@ module.exports = {
       });
     }
     
-    if (interaction.user.id !== ownerId) {
-      return interaction.reply({
-        content: ERRORS.UNAUTHORIZED,
-        flags: MessageFlags.Ephemeral
-      });
-    }
-    
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     
     try {
-      const res = await fetch(API_URL, {
+      const res = await fetchWithTimeout(API_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
