@@ -3,6 +3,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { sendLiveNotification } = require('./notifier');
+const { subscribeToStreamOnline } = require('./subscriptions');
 
 const TWITCH_MESSAGE_ID = 'twitch-eventsub-message-id';
 const TWITCH_MESSAGE_TIMESTAMP = 'twitch-eventsub-message-timestamp';
@@ -17,6 +18,14 @@ const MESSAGE_TYPE_REVOCATION = 'revocation';
 const MAX_BODY_BYTES = 64 * 1024;
 // Twitch recommande de rejeter les messages de plus de 10 minutes (anti-rejeu)
 const MAX_MESSAGE_AGE_MS = 10 * 60 * 1000;
+
+// Après une révocation (ex. trop d'échecs de livraison pendant une panne), délai avant de se réabonner
+const RESUBSCRIBE_DELAY_MS = 60 * 1000;
+// Révocations définitives : se réabonner échouerait (droits retirés, compte supprimé)
+const PERMANENT_REVOCATIONS = new Set(['authorization_revoked', 'user_removed', 'version_removed']);
+
+let server = null;
+let resubscribeTimeout = null;
 
 // IDs des messages déjà traités (Twitch renvoie un message non acquitté à temps) : id -> date de réception
 const seenMessageIds = new Map();
@@ -104,19 +113,42 @@ function readBody(req) {
 }
 
 /**
- * Démarre le serveur HTTP pour recevoir les webhooks Twitch EventSub.
+ * Programme un réabonnement stream.online après une révocation temporaire.
+ * @param {string|undefined} status - raison de la révocation (subscription.status)
+ */
+function scheduleResubscribe(status) {
+    if (PERMANENT_REVOCATIONS.has(status)) {
+        console.warn('[Twitch] Révocation définitive : pas de réabonnement automatique.');
+        return;
+    }
+    if (resubscribeTimeout) return;
+
+    resubscribeTimeout = setTimeout(() => {
+        resubscribeTimeout = null;
+        subscribeToStreamOnline(process.env.TWITCH_BROADCASTER_ID).catch(err => {
+            console.error('[Twitch] Erreur lors du réabonnement EventSub:', err);
+        });
+    }, RESUBSCRIBE_DELAY_MS);
+    console.log(`[Twitch] Réabonnement programmé dans ${RESUBSCRIBE_DELAY_MS / 1000} s.`);
+}
+
+/**
+ * Démarre le serveur HTTP : sonde /healthz (toujours) et webhook Twitch EventSub
+ * (seulement si TWITCH_WEBHOOK_SECRET est défini).
  * @param {import('discord.js').Client} client - Le client Discord
+ * @returns {http.Server}
  */
 function startWebhookServer(client) {
+    if (server) return server;
+
     const port = process.env.TWITCH_WEBHOOK_PORT || 3000;
     const secret = process.env.TWITCH_WEBHOOK_SECRET;
 
     if (!secret) {
-        console.error('[Twitch] TWITCH_WEBHOOK_SECRET non défini. Le serveur webhook ne démarrera pas.');
-        return;
+        console.warn('[Twitch] TWITCH_WEBHOOK_SECRET non défini : webhook Twitch désactivé (seule la sonde /healthz est servie).');
     }
 
-    const server = http.createServer(async (req, res) => {
+    server = http.createServer(async (req, res) => {
         // Sonde de vie (non exposée par l'Ingress) : 200 tant que le client Discord est connecté
         if (req.method === 'GET' && req.url === '/healthz') {
             const ready = client.isReady();
@@ -128,6 +160,13 @@ function startWebhookServer(client) {
         // On ne traite que POST /webhook/twitch
         if (req.method !== 'POST' || req.url !== '/webhook/twitch') {
             res.writeHead(404);
+            res.end();
+            return;
+        }
+
+        // Webhook non configuré : on refuse sans lire le corps
+        if (!secret) {
+            res.writeHead(503, { Connection: 'close' });
             res.end();
             return;
         }
@@ -190,6 +229,9 @@ function startWebhookServer(client) {
             console.warn(`[Twitch] Abonnement révoqué: ${payload.subscription?.type} — raison: ${payload.subscription?.status}`);
             res.writeHead(204);
             res.end();
+            if (payload.subscription?.type === 'stream.online') {
+                scheduleResubscribe(payload.subscription?.status);
+            }
             return;
         }
 
@@ -228,8 +270,28 @@ function startWebhookServer(client) {
     });
 
     server.listen(port, () => {
-        console.log(`[Twitch] Serveur webhook démarré sur le port ${port}`);
+        console.log(`[Twitch] Serveur HTTP démarré sur le port ${server.address().port}`);
+    });
+
+    return server;
+}
+
+/**
+ * Arrête le serveur HTTP (arrêt propre du bot).
+ * @returns {Promise<void>}
+ */
+function stopWebhookServer() {
+    clearTimeout(resubscribeTimeout);
+    resubscribeTimeout = null;
+    if (!server) return Promise.resolve();
+
+    const current = server;
+    server = null;
+    return new Promise(resolve => {
+        current.close(() => resolve());
+        // Coupe aussi les connexions keep-alive inactives pour ne pas bloquer l'arrêt
+        current.closeIdleConnections();
     });
 }
 
-module.exports = { startWebhookServer };
+module.exports = { startWebhookServer, stopWebhookServer };

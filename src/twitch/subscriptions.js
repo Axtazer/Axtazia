@@ -1,49 +1,17 @@
 'use strict';
 
-/**
- * Obtient un App Access Token Twitch via client_credentials.
- * @returns {Promise<string>} Le token d'accès
- */
-async function getAppAccessToken() {
-    const clientId = process.env.TWITCH_CLIENT_ID;
-    const clientSecret = process.env.TWITCH_CLIENT_SECRET;
-
-    if (!clientId || !clientSecret) {
-        throw new Error('TWITCH_CLIENT_ID ou TWITCH_CLIENT_SECRET non définis.');
-    }
-
-    const url = new URL('https://id.twitch.tv/oauth2/token');
-    url.searchParams.set('client_id', clientId);
-    url.searchParams.set('client_secret', clientSecret);
-    url.searchParams.set('grant_type', 'client_credentials');
-
-    const res = await fetch(url.toString(), { method: 'POST' });
-
-    if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`Échec de l'obtention du token Twitch (${res.status}): ${text}`);
-    }
-
-    const data = await res.json();
-    return data.access_token;
-}
+const { helixFetch } = require('./auth');
 
 /**
  * Vérifie si un abonnement stream.online existe déjà pour le broadcaster donné.
- * @param {string} token - App Access Token
  * @param {string} broadcasterId - ID du broadcaster
  * @returns {Promise<boolean>}
  */
-async function subscriptionExists(token, broadcasterId) {
-    const clientId = process.env.TWITCH_CLIENT_ID;
+async function subscriptionExists(broadcasterId) {
     const callbackUrl = (process.env.TWITCH_WEBHOOK_URL || '') + '/webhook/twitch';
 
-    const res = await fetch('https://api.twitch.tv/helix/eventsub/subscriptions', {
-        headers: {
-            'Client-ID': clientId,
-            'Authorization': `Bearer ${token}`,
-        },
-    });
+    // Filtre côté Twitch : seuls les abonnements stream.online (évite la pagination)
+    const res = await helixFetch('/eventsub/subscriptions?type=stream.online');
 
     if (!res.ok) {
         const text = await res.text();
@@ -63,12 +31,10 @@ async function subscriptionExists(token, broadcasterId) {
 
 /**
  * Crée un abonnement EventSub stream.online pour le broadcaster donné.
- * @param {string} token - App Access Token
  * @param {string} broadcasterId - ID du broadcaster
  * @returns {Promise<void>}
  */
-async function createSubscription(token, broadcasterId) {
-    const clientId = process.env.TWITCH_CLIENT_ID;
+async function createSubscription(broadcasterId) {
     const webhookUrl = process.env.TWITCH_WEBHOOK_URL;
     const secret = process.env.TWITCH_WEBHOOK_SECRET;
 
@@ -92,13 +58,9 @@ async function createSubscription(token, broadcasterId) {
         },
     };
 
-    const res = await fetch('https://api.twitch.tv/helix/eventsub/subscriptions', {
+    const res = await helixFetch('/eventsub/subscriptions', {
         method: 'POST',
-        headers: {
-            'Client-ID': clientId,
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
     });
 
@@ -123,15 +85,13 @@ async function subscribeToStreamOnline(broadcasterId) {
     }
 
     try {
-        const token = await getAppAccessToken();
-
-        const alreadyExists = await subscriptionExists(token, broadcasterId);
+        const alreadyExists = await subscriptionExists(broadcasterId);
         if (alreadyExists) {
             console.log(`[Twitch] Abonnement stream.online déjà actif pour broadcaster_id: ${broadcasterId}`);
             return;
         }
 
-        await createSubscription(token, broadcasterId);
+        await createSubscription(broadcasterId);
     } catch (err) {
         console.error('[Twitch] Erreur lors de l\'abonnement EventSub:', err);
     }

@@ -17,7 +17,7 @@ COPY --from=builder /app/events ./events
 COPY --from=builder /app/src ./src
 
 USER node
-# /healthz est servi par le serveur webhook Twitch (démarré si TWITCH_WEBHOOK_SECRET est défini)
+# /healthz est toujours servi par le serveur HTTP du bot (même sans config Twitch)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.TWITCH_WEBHOOK_PORT || 3000) + '/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
 CMD ["node", "index.js"]

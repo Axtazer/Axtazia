@@ -8,8 +8,6 @@ const {
 	MessageFlags,
 } = require('discord.js');
 
-const OWNER_ID = process.env.OWNER_ID;
-
 // Global game state map: key = message.id, value = game state
 const games = new Map();
 

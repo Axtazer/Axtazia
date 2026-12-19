@@ -7,9 +7,11 @@ const {
 	ActionRowBuilder,
 	MessageFlags,
 } = require('discord.js');
-const { searchHints, getSeasons, getEpisodes, buildStreamUrl } = require('../../src/jellyfin/client');
+const { searchHints, getSeasons, getEpisodes, buildStreamUrl, isStreamTokenConfigured } = require('../../src/jellyfin/client');
 
 const OWNER_ID = process.env.OWNER_ID;
+
+const MISSING_TOKEN_MESSAGE = '❌ `JELLYFIN_STREAM_TOKEN` n\'est pas configuré : aucun lien n\'est généré pour ne pas partager la clé API admin.';
 
 const TYPE_LABELS = { Movie: 'Film', Series: 'Série', Episode: 'Épisode' };
 const VALID_TYPES = new Set(Object.keys(TYPE_LABELS));
@@ -163,6 +165,10 @@ module.exports = {
 			});
 		}
 
+		if (!isStreamTokenConfigured()) {
+			return interaction.reply({ content: MISSING_TOKEN_MESSAGE, flags: MessageFlags.Ephemeral });
+		}
+
 		const raw = interaction.options.getString('recherche', true);
 		const parsed = parseSelection(raw);
 
@@ -231,6 +237,10 @@ module.exports = {
 		}
 
 		if (interaction.customId === 'stream_episode') {
+			if (!isStreamTokenConfigured()) {
+				return interaction.update({ content: MISSING_TOKEN_MESSAGE, components: [] });
+			}
+
 			const itemId = interaction.values[0];
 			const url = buildStreamUrl(itemId);
 			return interaction.update({ content: formatStreamMessage(url), components: [] });

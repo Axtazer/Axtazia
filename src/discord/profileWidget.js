@@ -1,9 +1,15 @@
 'use strict';
 
+const { fetchWithTimeout } = require('../utils/http');
+const { version } = require('../../package.json');
+
 const PROMETHEUS_URL = process.env.PROMETHEUS_URL || 'http://vmsingle-victoria-metrics-k8s-stack.monitoring.svc.cluster.local:8428';
+// Requête PromQL de l'heure de démarrage du nœud. Avec plusieurs nœuds, la restreindre à un seul,
+// ex: node_boot_time_seconds{instance="harkesh:9100"}
+const UPTIME_QUERY = process.env.PROMETHEUS_UPTIME_QUERY || 'node_boot_time_seconds';
 
 /**
- * Formate une durée en secondes en chaîne courte (ex: 93132 -> "1d 2h 12m").
+ * Formate une durée en secondes en chaîne courte (ex: 93132 -> "1d 1h 52m").
  * @param {number} totalSeconds
  * @returns {string}
  */
@@ -27,9 +33,9 @@ function formatUptime(totalSeconds) {
  */
 async function fetchServerUptimeSeconds() {
     const url = new URL('/api/v1/query', PROMETHEUS_URL);
-    url.searchParams.set('query', 'node_boot_time_seconds');
+    url.searchParams.set('query', UPTIME_QUERY);
 
-    const res = await fetch(url.toString());
+    const res = await fetchWithTimeout(url);
 
     if (!res.ok) {
         const text = await res.text();
@@ -37,11 +43,16 @@ async function fetchServerUptimeSeconds() {
     }
 
     const data = await res.json();
-    const result = data.data?.result?.[0];
+    const results = data.data?.result || [];
 
-    if (!result) {
-        throw new Error('Aucune métrique node_boot_time_seconds retournée par Prometheus.');
+    if (results.length === 0) {
+        throw new Error(`Aucune série retournée par Prometheus pour « ${UPTIME_QUERY} ».`);
     }
+    if (results.length > 1) {
+        console.warn(`[ProfileWidget] ${results.length} séries pour « ${UPTIME_QUERY} » : la première est utilisée. Précise PROMETHEUS_UPTIME_QUERY.`);
+    }
+
+    const result = results[0];
 
     const bootTime = Number(result.value[1]);
     return Date.now() / 1000 - bootTime;
@@ -74,6 +85,8 @@ async function updateProfileWidget(formattedUptime) {
     const token = process.env.DISCORD_TOKEN;
     const userId = getApplicationOwnerId();
 
+    // Route des widgets de profil : on garde la version d'API (v9) avec laquelle elle a été
+    // mise au point, le reste du bot passant par discord.js (v10).
     const url = `https://discord.com/api/v9/applications/${applicationId}/users/${userId}/identities/0/profile`;
 
     const body = {
@@ -84,12 +97,12 @@ async function updateProfileWidget(formattedUptime) {
         },
     };
 
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
         method: 'PATCH',
         headers: {
             'Authorization': `Bot ${token}`,
             'Content-Type': 'application/json',
-            'User-Agent': 'DiscordBot (https://github.com/Axtazer/Axtazia, 1.0.0)',
+            'User-Agent': `DiscordBot (https://github.com/Axtazer/Axtazia, ${version})`,
         },
         body: JSON.stringify(body),
     });
@@ -105,6 +118,7 @@ const THIRTY_MINUTES = 30 * 60 * 1000;
 const ONE_DAY_SECONDS = 24 * 60 * 60;
 
 let refreshTimeout = null;
+let running = false;
 
 /**
  * Rafraîchit le widget de profil et reprogramme le prochain rafraîchissement.
@@ -121,6 +135,8 @@ async function refreshAndReschedule() {
         console.error('[ProfileWidget] Erreur lors du rafraîchissement de l\'uptime:', err);
     }
 
+    // Arrêt demandé pendant le rafraîchissement : on ne reprogramme pas
+    if (!running) return;
     refreshTimeout = setTimeout(refreshAndReschedule, nextDelay);
 }
 
@@ -128,8 +144,24 @@ async function refreshAndReschedule() {
  * Démarre le cycle de mise à jour périodique du widget de profil.
  */
 function startProfileWidgetUpdates() {
-    if (refreshTimeout) return;
+    if (running) return;
+    running = true;
     refreshAndReschedule();
 }
 
-module.exports = { formatUptime, fetchServerUptimeSeconds, updateProfileWidget, startProfileWidgetUpdates };
+/**
+ * Arrête les mises à jour périodiques (arrêt propre du bot).
+ */
+function stopProfileWidgetUpdates() {
+    running = false;
+    clearTimeout(refreshTimeout);
+    refreshTimeout = null;
+}
+
+module.exports = {
+    formatUptime,
+    fetchServerUptimeSeconds,
+    updateProfileWidget,
+    startProfileWidgetUpdates,
+    stopProfileWidgetUpdates,
+};

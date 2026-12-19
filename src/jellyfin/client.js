@@ -1,5 +1,10 @@
 'use strict';
 
+const { fetchWithTimeout } = require('../utils/http');
+
+// L'autocomplétion Discord doit répondre en moins de 3 s : on coupe avant.
+const JELLYFIN_TIMEOUT_MS = 2500;
+
 /**
  * Lit et valide la config Jellyfin depuis l'environnement.
  * @returns {{ baseUrl: string, apiKey: string }}
@@ -28,9 +33,13 @@ async function jellyfinGet(pathname, params) {
     for (const [key, value] of Object.entries(params)) {
         url.searchParams.set(key, value);
     }
-    url.searchParams.set('api_key', apiKey);
 
-    const res = await fetch(url.toString());
+    // En-tête Authorization (schéma MediaBrowser) : la seule méthode non dépréciée. Le paramètre
+    // api_key et X-Emby-Token sont refusés quand l'autorisation « legacy » est désactivée, et
+    // retirés de Jellyfin 12. La clé admin ne passe ainsi plus dans les URL (ni dans les logs).
+    const res = await fetchWithTimeout(url, {
+        headers: { Authorization: `MediaBrowser Token="${apiKey}"` },
+    }, JELLYFIN_TIMEOUT_MS);
 
     if (!res.ok) {
         throw new Error(`Requête Jellyfin échouée (${res.status}) sur ${pathname}`);
@@ -60,7 +69,7 @@ async function searchHints(searchTerm, limit = 10) {
  * @returns {Promise<Array<object>>}
  */
 async function getSeasons(seriesId) {
-    const data = await jellyfinGet(`/Shows/${seriesId}/Seasons`, {});
+    const data = await jellyfinGet(`/Shows/${encodeURIComponent(seriesId)}/Seasons`, {});
     return data.Items || [];
 }
 
@@ -71,28 +80,37 @@ async function getSeasons(seriesId) {
  * @returns {Promise<Array<object>>}
  */
 async function getEpisodes(seriesId, seasonId) {
-    const data = await jellyfinGet(`/Shows/${seriesId}/Episodes`, { seasonId });
+    const data = await jellyfinGet(`/Shows/${encodeURIComponent(seriesId)}/Episodes`, { seasonId });
     return data.Items || [];
+}
+
+/**
+ * Indique si le token dédié aux liens partagés est configuré.
+ * @returns {boolean}
+ */
+function isStreamTokenConfigured() {
+    return Boolean(process.env.JELLYFIN_STREAM_TOKEN);
 }
 
 /**
  * Construit l'URL de streaming MP4 transcodé (H.264/AAC), compatible VRChat/AVPro.
  * Ce lien est partagé (collé dans VRChat, visible par toute l'instance) : il utilise
- * JELLYFIN_STREAM_TOKEN, le token d'un utilisateur Jellyfin dédié aux droits restreints,
- * plutôt que la clé API admin. Repli sur JELLYFIN_API_KEY (avec un avertissement) tant
- * que le token dédié n'est pas configuré.
+ * JELLYFIN_STREAM_TOKEN, le token d'un utilisateur Jellyfin dédié aux droits restreints.
+ * Sans ce token, aucun lien n'est généré : la clé API admin ne doit jamais être partagée.
+ * Le lecteur VRChat ne peut pas envoyer d'en-tête, d'où le paramètre ApiKey (la variante
+ * non dépréciée de api_key).
  * @param {string} itemId
  * @returns {string}
  */
 function buildStreamUrl(itemId) {
-    const { baseUrl, apiKey: adminKey } = getConfig();
-    const apiKey = process.env.JELLYFIN_STREAM_TOKEN || adminKey;
+    const { baseUrl } = getConfig();
+    const streamToken = process.env.JELLYFIN_STREAM_TOKEN;
 
-    if (!process.env.JELLYFIN_STREAM_TOKEN) {
-        console.warn('[Jellyfin] JELLYFIN_STREAM_TOKEN non défini : le lien partagé contient la clé API principale.');
+    if (!streamToken) {
+        throw new Error('JELLYFIN_STREAM_TOKEN non défini : lien non généré pour ne pas exposer la clé API admin.');
     }
 
-    const url = new URL(`/Videos/${itemId}/stream.mp4`, baseUrl);
+    const url = new URL(`/Videos/${encodeURIComponent(itemId)}/stream.mp4`, baseUrl);
 
     url.searchParams.set('VideoCodec', 'h264');
     url.searchParams.set('AudioCodec', 'aac');
@@ -101,9 +119,9 @@ function buildStreamUrl(itemId) {
     url.searchParams.set('VideoBitrate', '8000000');
     url.searchParams.set('MaxWidth', '1920');
     url.searchParams.set('MaxHeight', '1080');
-    url.searchParams.set('api_key', apiKey);
+    url.searchParams.set('ApiKey', streamToken);
 
     return url.toString();
 }
 
-module.exports = { searchHints, getSeasons, getEpisodes, buildStreamUrl };
+module.exports = { searchHints, getSeasons, getEpisodes, buildStreamUrl, isStreamTokenConfigured };

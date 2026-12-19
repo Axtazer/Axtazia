@@ -2,7 +2,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Client, Collection, GatewayIntentBits, Options } = require('discord.js');
 require('dotenv').config();
+const { stopWebhookServer } = require('./src/twitch/webhookServer');
+const { stopProfileWidgetUpdates } = require('./src/discord/profileWidget');
 const token = process.env.DISCORD_TOKEN;
+
+if (!token) {
+  console.error('DISCORD_TOKEN non défini : impossible de démarrer le bot.');
+  process.exit(1);
+}
 
 const client = new Client({ 
   intents: [GatewayIntentBits.Guilds],
@@ -61,5 +68,33 @@ for (const file of eventFiles) {
 process.on('unhandledRejection', error => {
   console.error('Unhandled promise rejection:', error);
 });
+
+// Arrêt propre : Kubernetes envoie SIGTERM avant chaque redéploiement, puis SIGKILL après
+// terminationGracePeriodSeconds (30 s). Node en PID 1 ignore SIGTERM sans gestionnaire :
+// sans ce code, le pod attendait les 30 s puis était tué sans fermer la gateway Discord.
+const SHUTDOWN_TIMEOUT_MS = 10 * 1000;
+let shuttingDown = false;
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} reçu, arrêt du bot…`);
+
+  // Filet de sécurité si une fermeture reste bloquée
+  setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS).unref();
+
+  try {
+    stopProfileWidgetUpdates();
+    await stopWebhookServer();
+    await client.destroy();
+  } catch (error) {
+    console.error('Erreur pendant l\'arrêt:', error);
+  } finally {
+    process.exit(0);
+  }
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 client.login(token);
